@@ -7,6 +7,7 @@ Control remoto para el televisor **LG webOS** de casa, desde el celular Android,
 - Navegar con flechas, OK, Atrás e Inicio
 - Escribir en el buscador del TV (por ejemplo, en YouTube)
 - Volumen y silencio (también con los botones de volumen del celular)
+- Prender y apagar el TV (prender usa Wake-on-LAN: en el TV activá *Configuración → General → Encender TV con móvil → Encender vía Wi-Fi*)
 
 ## Instalar en el celular
 

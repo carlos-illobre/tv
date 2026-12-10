@@ -12,7 +12,7 @@
  * que el TV entrega después de emparejar.
  */
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const DEFAULT_IP = '192.168.0.15';
 
 const APP_IDS = {
@@ -119,6 +119,10 @@ class NativeSocket {
 NativeSocket.all = new Map();
 window.__nativeWs = {
   _emit(id, type, data, code) {
+    if (type === 'wake') {   // resultado del Wake-on-LAN (ver MainActivity.wake)
+      if (data !== 'ok') toast('No pude mandar la señal de encendido: ' + data);
+      return;
+    }
     const sock = NativeSocket.all.get(id);
     if (sock) sock.emit(type, data, code);
   },
@@ -159,6 +163,8 @@ class WebOSTV extends EventTarget {
       return;
     }
     this.ws = ws;
+    // Con el TV apagado la conexión puede quedar colgada: cortar a los 6 s.
+    setTimeout(() => { if (this.ws === ws && this.state === 'connecting') this.drop(); }, 6000);
     ws.onopen = () => {
       this.everConnected = true;
       if (SECURE) store.set('certOk:' + this.ip, '1');
@@ -234,6 +240,7 @@ class WebOSTV extends EventTarget {
   request(uri, payload) {
     return new Promise((resolve, reject) => {
       const id = 'req_' + this.nextId++;
+      const ws = this.ws;
       this.pending.set(id, { resolve, reject });
       try {
         this.sendRaw({ type: 'request', id, uri, payload: payload || {} });
@@ -243,9 +250,20 @@ class WebOSTV extends EventTarget {
         return;
       }
       setTimeout(() => {
-        if (this.pending.delete(id)) reject(new Error('El TV no respondió'));
+        if (this.pending.delete(id)) {
+          reject(new Error('El TV no respondió'));
+          // Sin respuesta = el TV se apagó o se cayó la red, aunque el socket no lo sepa.
+          if (this.ws === ws) this.drop();
+        }
       }, 8000);
     });
+  }
+
+  /** Corta la conexión y avisa que quedó desconectado. */
+  drop() {
+    if (this.state === 'off' && !this.ws) return;
+    this.close();
+    this.setState('off');
   }
 
   subscribe(uri, cb) {
@@ -257,6 +275,13 @@ class WebOSTV extends EventTarget {
   async onReady() {
     this.setState('ready');
     this.openPointer().catch(() => { /* se reintenta al tocar una flecha */ });
+    // Latido: si el TV deja de contestar (apagado con el control, sin red), request() corta.
+    const ws = this.ws;
+    clearInterval(this.heartbeat);
+    this.heartbeat = setInterval(() => {
+      if (this.ws !== ws || this.state !== 'ready') { clearInterval(this.heartbeat); return; }
+      this.request('ssap://com.webos.service.tvpower/power/getPowerState').catch(() => {});
+    }, 10000);
   }
 
   async openPointer() {
@@ -339,6 +364,8 @@ tv.addEventListener('state', (ev) => {
   const { state, error } = ev.detail;
   statusEl.dataset.state = state;
   statusText.textContent = STATE_TEXT[state] || state;
+  $('#powerBtn').classList.toggle('on', state === 'ready');
+  disarmPower();
 
   if (state === 'pairing') {
     showBanner('<b>Mirá el televisor:</b> apareció un cartel para permitir esta app. Aceptalo con el control remoto.');
@@ -350,7 +377,8 @@ tv.addEventListener('state', (ev) => {
     if (error) showBanner(error);
     else if (!NATIVE) showBanner('<b>Esta pantalla funciona dentro de la app Android.</b> El TV no acepta conexiones directas desde el navegador.');
     else if (SECURE && !store.get('certOk:' + tv.ip)) showBanner(certHelp());
-    else showBanner(`<b>Sin conexión con el TV (${tv.ip}).</b> ¿Está prendido? Reintentando…`);
+    else if (Date.now() < wakingUntil) showBanner('<b>Encendiendo el TV…</b>');
+    else showBanner(`<b>El TV está apagado o sin conexión (${tv.ip}).</b> Tocá el botón de encendido para prenderlo.`);
     scheduleRetry();
   }
 });
@@ -359,8 +387,64 @@ function scheduleRetry() {
   clearTimeout(retryTimer);
   if (document.hidden) return;
   retryTimer = setTimeout(() => tv.connect(), retryDelay);
-  retryDelay = Math.min(retryDelay * 1.6, 15000);
+  // Mientras está encendiéndose, reintentar seguido.
+  if (Date.now() >= wakingUntil) retryDelay = Math.min(retryDelay * 1.6, 15000);
 }
+
+/* ---------- encendido / apagado ---------- */
+let wakingUntil = 0;
+let powerArmTimer = null;
+
+function disarmPower() {
+  clearTimeout(powerArmTimer);
+  powerArmTimer = null;
+  $('#powerBtn').classList.remove('armed');
+}
+
+function macsKey() { return 'macs:' + tv.ip; }
+
+async function rememberMacs() {
+  try {
+    const info = await tv.request('ssap://com.webos.service.connectionmanager/getinfo');
+    const macs = [info.wiredInfo, info.wifiInfo]
+      .map((i) => i && i.macAddress)
+      .filter((m) => m && m !== '00:00:00:00:00:00');
+    if (macs.length) store.set(macsKey(), macs.join(','));
+  } catch { /* no es grave: se puede cargar a mano */ }
+}
+
+function wakeTv() {
+  if (!NATIVE) { toast('Encender solo funciona desde la app Android'); return; }
+  const macs = store.get(macsKey());
+  if (!macs) {
+    toast('Todavía no conozco la MAC del TV: conectate una vez con el TV prendido o cargala en Configuración');
+    return;
+  }
+  window.AndroidWS.wake(macs, tv.ip);
+  wakingUntil = Date.now() + 40000;
+  retryDelay = 2000;
+  showBanner('<b>Encendiendo el TV…</b>');
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => tv.connect(), 3000);
+}
+
+$('#powerBtn').addEventListener('click', () => {
+  buzz();
+  if (tv.state !== 'ready') { wakeTv(); return; }
+  // Apagar pide un segundo toque, para que no se apague por accidente.
+  if (!powerArmTimer) {
+    $('#powerBtn').classList.add('armed');
+    toast('Tocá de nuevo para apagar el TV');
+    powerArmTimer = setTimeout(disarmPower, 3000);
+    return;
+  }
+  disarmPower();
+  run(async () => {
+    await tv.request('ssap://system/turnOff');
+    toast('Apagando el TV');
+    setTimeout(() => tv.drop(), 1500);
+  });
+});
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && tv.state === 'off') { retryDelay = 2000; clearTimeout(retryTimer); tv.connect(); }
@@ -383,6 +467,7 @@ async function afterReady() {
     if (typeof p.mute === 'boolean') { muted = p.mute; $('#muteBtn').classList.toggle('on', muted); }
   });
   loadChannels();
+  rememberMacs();
 }
 
 async function loadChannels() {
@@ -521,6 +606,7 @@ $('#versionInfo').textContent = `Versión ${VERSION} · ${SECURE ? 'conexión se
 
 $('#settingsBtn').addEventListener('click', () => {
   $('#ipInput').value = tv.ip;
+  $('#macInput').value = store.get(macsKey()) || '';
   dialog.showModal();
 });
 
@@ -528,7 +614,10 @@ dialog.addEventListener('close', () => {
   if (dialog.returnValue !== 'save') return;
   const ip = $('#ipInput').value.trim();
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { toast('Esa IP no es válida'); return; }
+  const macs = $('#macInput').value.split(',').map((m) => m.trim().toUpperCase()).filter(Boolean);
+  if (macs.some((m) => !/^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/.test(m))) { toast('Esa MAC no es válida (ej. AA:BB:CC:11:22:33)'); return; }
   store.set('tvIp', ip);
+  if (macs.length) store.set(macsKey(), macs.join(','));
   retryDelay = 2000;
   tv.connect();
 });

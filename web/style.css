@@ -50,6 +50,10 @@ svg { stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round
 .top { display: flex; align-items: center; gap: 10px; padding: 14px 0 10px; }
 .top h1 { font-size: 20px; margin: 0; flex: 1; }
 .icon-btn { padding: 8px; border-radius: 12px; background: transparent; border: none; display: grid; place-items: center; }
+.icon-btn.power { color: var(--ok); }
+.icon-btn.power.on { color: var(--bad); }
+.icon-btn.power.armed { background: var(--bad); color: #fff; }
+.icon-btn.power svg { stroke-width: 2.6; }
 
 .status { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .status .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); }

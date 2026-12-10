@@ -10,6 +10,11 @@ import android.webkit.WebView;
 
 import org.json.JSONObject;
 
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -145,5 +150,52 @@ public class MainActivity extends Activity {
             WebSocket ws = sockets.get(id);
             if (ws != null && !ws.close(1000, null)) ws.cancel();
         }
+
+        /**
+         * Prende el TV con Wake-on-LAN ("magic packet" por UDP broadcast).
+         * macs: direcciones separadas por coma (cable y WiFi del TV); ip: la del TV,
+         * para mandar también al broadcast de su subred.
+         */
+        @JavascriptInterface
+        public void wake(String macs, String ip) {
+            new Thread(() -> {
+                try (DatagramSocket socket = new DatagramSocket()) {
+                    socket.setBroadcast(true);
+                    List<InetAddress> targets = new ArrayList<>();
+                    targets.add(InetAddress.getByName("255.255.255.255"));
+                    int lastDot = ip == null ? -1 : ip.lastIndexOf('.');
+                    if (lastDot > 0) targets.add(InetAddress.getByName(ip.substring(0, lastDot) + ".255"));
+                    for (int round = 0; round < 3; round++) {
+                        for (String mac : macs.split(",")) {
+                            byte[] packet = magicPacket(mac.trim());
+                            if (packet == null) continue;
+                            for (InetAddress addr : targets) {
+                                for (int port : new int[]{9, 7}) {
+                                    socket.send(new DatagramPacket(packet, packet.length, addr, port));
+                                }
+                            }
+                        }
+                        Thread.sleep(300);
+                    }
+                    emit("wol", "wake", "ok", 0);
+                } catch (Exception e) {
+                    emit("wol", "wake", "error: " + e.getMessage(), 0);
+                }
+            }).start();
+        }
+    }
+
+    /** 6 bytes 0xFF + la MAC repetida 16 veces. */
+    private static byte[] magicPacket(String mac) {
+        String hex = mac.replaceAll("[^0-9A-Fa-f]", "");
+        if (hex.length() != 12) return null;
+        byte[] macBytes = new byte[6];
+        for (int i = 0; i < 6; i++) {
+            macBytes[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        byte[] packet = new byte[6 + 16 * 6];
+        for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
+        for (int i = 6; i < packet.length; i += 6) System.arraycopy(macBytes, 0, packet, i, 6);
+        return packet;
     }
 }
