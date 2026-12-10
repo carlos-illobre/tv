@@ -12,7 +12,7 @@
  * que el TV entrega después de emparejar.
  */
 
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const DEFAULT_IP = '192.168.0.15';
 
 const APP_IDS = {
@@ -286,9 +286,11 @@ class WebOSTV extends EventTarget {
   async onReady() {
     this.setState('ready');
     this.openPointer().catch(() => { /* se reintenta al tocar una flecha */ });
-    // Latido: si el TV deja de contestar (apagado con el control, sin red), request() corta.
-    const ws = this.ws;
+    // Detectar el TV apagado con el control: en la app Android lo hace OkHttp con un ping
+    // nativo cada 10 s (sin despertar JavaScript). En el navegador, un latido desde acá.
     clearInterval(this.heartbeat);
+    if (NATIVE) return;
+    const ws = this.ws;
     this.heartbeat = setInterval(() => {
       if (this.ws !== ws || this.state !== 'ready') { clearInterval(this.heartbeat); return; }
       this.request('ssap://com.webos.service.tvpower/power/getPowerState').catch(() => {});
@@ -406,7 +408,7 @@ tv.addEventListener('state', (ev) => {
 
 function scheduleRetry() {
   clearTimeout(retryTimer);
-  if (document.hidden) return;
+  if (paused || document.hidden) return;
   retryTimer = setTimeout(() => tv.connect(), retryDelay);
   // Mientras está encendiéndose, reintentar seguido.
   if (Date.now() >= wakingUntil) retryDelay = Math.min(retryDelay * 1.6, 15000);
@@ -467,8 +469,35 @@ $('#powerBtn').addEventListener('click', () => {
   });
 });
 
+/* ---------- segundo plano: cero actividad ---------- */
+// Al salir de la app (pantalla apagada, otra app) se cierra todo: sockets, reintentos y
+// timers. La app Android avisa con onAppPause/onAppResume; el navegador, con visibilitychange.
+let paused = false;
+
+function pauseApp() {
+  if (paused) return;
+  paused = true;
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  clearInterval(tv.heartbeat);
+  disarmPower();
+  tv.close();
+  tv.state = 'paused';
+}
+
+function resumeApp() {
+  if (!paused) return;
+  paused = false;
+  retryDelay = 2000;
+  clearTimeout(retryTimer);
+  tv.connect();
+}
+
+window.onAppPause = pauseApp;
+window.onAppResume = resumeApp;
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && tv.state === 'off') { retryDelay = 2000; clearTimeout(retryTimer); tv.connect(); }
+  if (document.hidden) pauseApp();
+  else resumeApp();
 });
 
 async function afterReady() {
@@ -491,32 +520,54 @@ async function afterReady() {
   rememberMacs();
 }
 
-async function loadChannels() {
+function channelsKey() { return 'channels:' + tv.ip; }
+
+// La lista se guarda en el celular: al abrir la app aparece al instante, sin esperar al TV.
+function loadCachedChannels() {
+  try {
+    const cached = JSON.parse(store.get(channelsKey()) || 'null');
+    if (Array.isArray(cached) && cached.length) { channels = cached; renderChannels(); }
+  } catch { /* caché dañada: se vuelve a pedir al TV */ }
+}
+
+function renderChannels() {
   const list = $('#channelList');
+  if (!channels.length) { list.innerHTML = '<p class="muted">El TV no tiene canales sintonizados.</p>'; return; }
+  const frag = document.createDocumentFragment();
+  for (const c of channels) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.channelId = c.channelId;
+    const num = document.createElement('b');
+    num.textContent = channelLabel(c.channelNumber);
+    const name = document.createElement('span');
+    name.textContent = c.channelName || '';
+    b.append(num, name);
+    b.addEventListener('click', () => goToChannel(c));
+    frag.appendChild(b);
+  }
+  list.replaceChildren(frag);
+  markCurrentChannel();
+}
+
+async function loadChannels() {
   try {
     const res = await tv.request('ssap://tv/getChannelList');
-    channels = (res.channelList || []).filter((c) => !c.Invisible && !c.invisible);
-    if (!channels.length) { list.innerHTML = '<p class="muted">El TV no tiene canales sintonizados.</p>'; return; }
-    list.innerHTML = '';
-    for (const c of channels) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.dataset.channelId = c.channelId;
-      const num = document.createElement('b');
-      num.textContent = channelLabel(c.channelNumber);
-      const name = document.createElement('span');
-      name.textContent = c.channelName || '';
-      b.append(num, name);
-      b.addEventListener('click', () => goToChannel(c));
-      list.appendChild(b);
-    }
-    markCurrentChannel();
+    const fresh = (res.channelList || [])
+      .filter((c) => !c.Invisible && !c.invisible)
+      .map((c) => ({ channelId: c.channelId, channelNumber: c.channelNumber, channelName: c.channelName || '' }));
+    const json = JSON.stringify(fresh);
+    if (json === store.get(channelsKey()) && channels.length) return;   // sin cambios: no redibujar
+    channels = fresh;
+    store.set(channelsKey(), json);
+    renderChannels();
   } catch (err) {
-    list.innerHTML = '';
+    if (channels.length) return;   // queda la lista guardada
+    const list = $('#channelList');
     const p = document.createElement('p');
     p.className = 'muted';
     p.textContent = 'No pude leer los canales: ' + err.message;
-    list.appendChild(p);
+    list.replaceChildren(p);
   }
 }
 
@@ -638,6 +689,9 @@ dialog.addEventListener('close', () => {
   const macs = $('#macInput').value.split(',').map((m) => m.trim().toUpperCase()).filter(Boolean);
   if (macs.some((m) => !/^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/.test(m))) { toast('Esa MAC no es válida (ej. AA:BB:CC:11:22:33)'); return; }
   store.set('tvIp', ip);
+  channels = [];
+  $('#channelList').replaceChildren();
+  loadCachedChannels();
   if (macs.length) store.set(macsKey(), macs.join(','));
   retryDelay = 2000;
   tv.connect();
@@ -656,4 +710,5 @@ window.onHardwareKey = (cmd) => {
   if (COMMANDS[cmd]) { buzz(); run(COMMANDS[cmd]); }
 };
 
+loadCachedChannels();
 tv.connect();

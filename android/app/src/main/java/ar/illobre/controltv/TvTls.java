@@ -53,7 +53,9 @@ final class TvTls {
                     // El certificado no está a nombre de la IP; la identidad la da la huella.
                     .hostnameVerifier((hostname, session) -> isLocalNetwork(hostname))
                     .connectTimeout(5, TimeUnit.SECONDS)
-                    .pingInterval(20, TimeUnit.SECONDS)
+                    // Detecta el TV apagado con el control (sin pong = conexión caída). Solo corre
+                    // con la app en primer plano: en segundo plano no hay conexiones abiertas.
+                    .pingInterval(10, TimeUnit.SECONDS)
                     .build();
         } catch (Exception e) {
             throw new IllegalStateException(e);

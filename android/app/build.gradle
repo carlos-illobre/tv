@@ -10,8 +10,8 @@ android {
         applicationId 'ar.illobre.controltv'
         minSdk 26
         targetSdk 35
-        versionCode 5
-        versionName '1.2.1'
+        versionCode 6
+        versionName '1.3.0'
     }
 
     // Firma de las versiones publicadas. La clave NO está en el repositorio: GitHub Actions
@@ -30,7 +30,10 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            // R8: APK más chico y arranque más rápido (ver proguard-rules.pro).
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             // Sin la clave (compilación local) sale un APK sin firmar, que Android no instala.
             if (System.getenv('ANDROID_KEYSTORE_FILE')) {
                 signingConfig signingConfigs.release

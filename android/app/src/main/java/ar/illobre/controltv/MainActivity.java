@@ -95,6 +95,28 @@ public class MainActivity extends Activity {
         web.saveState(outState);
     }
 
+    /**
+     * Segundo plano (pantalla apagada, otra app): cero actividad. La página cierra sus
+     * conexiones y timers; además se cortan los sockets desde acá por si la página no llega
+     * a correr, y el WebView deja de dibujar y de ejecutar timers.
+     */
+    @Override
+    protected void onPause() {
+        web.evaluateJavascript("window.onAppPause && window.onAppPause()", null);
+        for (WebSocket ws : sockets.values()) ws.cancel();
+        web.onPause();
+        web.pauseTimers();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.resumeTimers();
+        web.onResume();
+        web.evaluateJavascript("window.onAppResume && window.onAppResume()", null);
+    }
+
     /** Los botones de volumen del celular controlan el volumen del TV. */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
