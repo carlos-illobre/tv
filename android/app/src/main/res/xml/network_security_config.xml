@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- El TV está en la red local y solo acepta ws:// en el puerto 3000. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
