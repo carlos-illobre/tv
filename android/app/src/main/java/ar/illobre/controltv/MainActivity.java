@@ -2,6 +2,7 @@ package ar.illobre.controltv;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.webkit.JavascriptInterface;
@@ -19,8 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -35,25 +36,29 @@ import okhttp3.WebSocketListener;
  * Origin, así que el TV los acepta.
  *
  * Contrato con app.js (clase NativeSocket):
- *   JS -> Java: AndroidWS.open(id, url), AndroidWS.send(id, texto), AndroidWS.close(id)
+ *   JS -> Java: AndroidWS.open(id, url), AndroidWS.send(id, texto), AndroidWS.close(id),
+ *               AndroidWS.forgetPin(ip), AndroidWS.wake(macs, ip)
  *   Java -> JS: window.__nativeWs._emit(id, tipo, datos, código)
- *               tipo = "open" | "message" | "error" | "close" ("close" se emite una sola vez)
+ *               tipo = "open" | "message" | "close" ("close" se emite una sola vez;
+ *               datos = "CERT_MISMATCH" si el certificado del TV no es el guardado)
+ *               | "wake" (resultado de wake)
+ *
+ * Solo se permiten wss:// a direcciones de la red local (ver TvTls).
  */
 public class MainActivity extends Activity {
 
     private static final String APP_URL_PREFIX = "file:///android_asset/";
 
     private WebView web;
+    private SharedPreferences pins;   // huella del certificado de cada TV (ver TvTls)
     private final Map<String, WebSocket> sockets = new ConcurrentHashMap<>();
-    private final OkHttpClient http = new OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .pingInterval(20, TimeUnit.SECONDS)
-            .build();
+    private final OkHttpClient http = TvTls.client();
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        pins = getSharedPreferences("tv_cert_pins", MODE_PRIVATE);
         web = new WebView(this);
         web.setBackgroundColor(0xFF111318);
         WebSettings s = web.getSettings();
@@ -117,6 +122,13 @@ public class MainActivity extends Activity {
     private class Bridge {
         @JavascriptInterface
         public void open(String id, String url) {
+            // Solo conexiones cifradas a la red local: el TV escucha wss:// en el puerto 3001.
+            HttpUrl parsed = HttpUrl.parse(url.replaceFirst("^wss://", "https://"));
+            if (!url.startsWith("wss://") || parsed == null || !TvTls.isLocalNetwork(parsed.host())) {
+                emit(id, "close", "Dirección no permitida", 1008);
+                return;
+            }
+            String host = parsed.host();
             Request req = new Request.Builder().url(url).build();
             WebSocket ws = http.newWebSocket(req, new WebSocketListener() {
                 private boolean closed = false;
@@ -129,6 +141,12 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onOpen(WebSocket socket, Response response) {
+                    if (!TvTls.checkPin(pins, host, response.handshake())) {
+                        // Otro certificado: no avisar "open", así la página nunca manda la clave.
+                        finish(1008, TvTls.MISMATCH);
+                        socket.cancel();
+                        return;
+                    }
                     emit(id, "open", null, 0);
                 }
 
@@ -146,7 +164,6 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onFailure(WebSocket socket, Throwable t, Response response) {
-                    emit(id, "error", String.valueOf(t.getMessage()), 0);
                     finish(1006, String.valueOf(t.getMessage()));
                 }
             });
@@ -163,6 +180,12 @@ public class MainActivity extends Activity {
         public void close(String id) {
             WebSocket ws = sockets.get(id);
             if (ws != null && !ws.close(1000, null)) ws.cancel();
+        }
+
+        /** Olvida el certificado guardado de ese TV (al olvidar el emparejamiento o cambiar de TV). */
+        @JavascriptInterface
+        public void forgetPin(String host) {
+            pins.edit().remove(host).apply();
         }
 
         /**

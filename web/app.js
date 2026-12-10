@@ -2,7 +2,7 @@
 
 /*
  * Control remoto para TVs LG webOS.
- * Habla con la API "SSAP" del TV por WebSocket (ws://IP:3000).
+ * Habla con la API "SSAP" del TV por WebSocket cifrado (wss://IP:3001).
  *
  * El TV rechaza ("invalid origin") los WebSocket que vienen de una página web con
  * origen http/https, así que esta página corre dentro de la app Android (/android),
@@ -12,7 +12,7 @@
  * que el TV entrega después de emparejar.
  */
 
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 const DEFAULT_IP = '192.168.0.15';
 
 const APP_IDS = {
@@ -71,6 +71,8 @@ const store = {
 
 const NATIVE = typeof window.AndroidWS === 'object' && window.AndroidWS !== null;
 const SECURE = !NATIVE && location.protocol === 'https:';
+// La app Android siempre usa el puerto cifrado (ver TvTls.java); el navegador, solo si la página es https.
+const TLS = NATIVE || SECURE;
 
 const OPEN = 1;
 const CLOSING = 2;
@@ -155,7 +157,7 @@ class WebOSTV extends EventTarget {
 
   connect() {
     this.close();
-    const url = SECURE ? `wss://${this.ip}:3001` : `ws://${this.ip}:3000`;
+    const url = TLS ? `wss://${this.ip}:3001` : `ws://${this.ip}:3000`;
     this.setState('connecting');
     let ws;
     try { ws = openSocket(url); } catch (err) {
@@ -171,9 +173,18 @@ class WebOSTV extends EventTarget {
       this.register();
     };
     ws.onmessage = (ev) => this.onMessage(ev.data);
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws !== ws) return; // conexión vieja
       this.cleanup();
+      if (ev && ev.reason === 'CERT_MISMATCH') {
+        // La app Android cortó: el certificado no es el del TV que conoce (ver TvTls.java).
+        this.ws = null;
+        this.setState('blocked', {
+          error: `Por seguridad no me conecté: el aparato en ${this.ip} no es el televisor que conozco. ` +
+            'Si reseteaste o cambiaste el TV, entrá a Configuración y tocá "Olvidar emparejamiento".',
+        });
+        return;
+      }
       this.setState('off');
     };
     ws.onerror = () => { /* onclose se encarga */ };
@@ -287,8 +298,8 @@ class WebOSTV extends EventTarget {
   async openPointer() {
     if (this.pointer && this.pointer.readyState <= OPEN) return this.pointerReady;
     const { socketPath } = await this.request('ssap://com.webos.service.networkinput/getPointerInputSocket');
-    // El TV devuelve ws://IP:3000/...; en https hay que usar wss://IP:3001/...
-    const url = SECURE ? socketPath.replace(/^ws:\/\/([^/:]+):3000/, 'wss://$1:3001') : socketPath;
+    // Por el puerto 3000 el TV devuelve ws://IP:3000/...; cifrado hay que usar wss://IP:3001/...
+    const url = TLS ? socketPath.replace(/^ws:\/\/([^/:]+):3000/, 'wss://$1:3001') : socketPath;
     const sock = openSocket(url);
     this.pointer = sock;
     this.pointerReady = new Promise((resolve, reject) => {
@@ -328,6 +339,7 @@ const STATE_TEXT = {
   connecting: 'Conectando…',
   pairing: 'Aceptá en el TV',
   ready: 'Conectado',
+  blocked: 'Bloqueado',
 };
 
 function toast(text) {
@@ -380,6 +392,8 @@ tv.addEventListener('state', (ev) => {
     showBanner('');
     retryDelay = 2000;
     afterReady();
+  } else if (state === 'blocked') {
+    showBanner(escapeHtml(error));
   } else if (state === 'off') {
     if (error) showBanner(escapeHtml(error));
     else if (!NATIVE) showBanner('<b>Esta pantalla funciona dentro de la app Android.</b> El TV no acepta conexiones directas desde el navegador.');
@@ -609,7 +623,7 @@ $('#textForm').addEventListener('submit', (e) => {
 
 /* ---------- configuración ---------- */
 const dialog = $('#settings');
-$('#versionInfo').textContent = `Versión ${VERSION} · ${SECURE ? 'conexión segura (puerto 3001)' : 'conexión local (puerto 3000)'}`;
+$('#versionInfo').textContent = `Versión ${VERSION} · ${TLS ? 'conexión cifrada (puerto 3001)' : 'conexión sin cifrar (puerto 3000)'}`;
 
 $('#settingsBtn').addEventListener('click', () => {
   $('#ipInput').value = tv.ip;
@@ -631,6 +645,7 @@ dialog.addEventListener('close', () => {
 
 $('#forgetBtn').addEventListener('click', () => {
   store.del(tv.keyName());
+  if (NATIVE && window.AndroidWS.forgetPin) window.AndroidWS.forgetPin(tv.ip);
   dialog.close('cancel');
   toast('Emparejamiento olvidado');
   tv.connect();
