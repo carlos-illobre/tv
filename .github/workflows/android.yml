@@ -44,10 +44,18 @@ jobs:
         run: gradle assembleRelease --no-daemon
 
       - name: Verificar la firma
+        env:
+          # Huella pública del certificado de firma (no es secreta).
+          EXPECTED_SHA256: 1fecd8ec3d065bf75cd5033a10808d8c9e7cec9fda1f43a39c185e943cb7244f
         run: |
+          ls android/app/build/outputs/apk/release/
           cp android/app/build/outputs/apk/release/app-release.apk control-tv.apk
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$APKSIGNER" verify --print-certs control-tv.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
+          "$APKSIGNER" verify --verbose --print-certs control-tv.apk | tee apksigner.txt
+          if ! grep -qi "$EXPECTED_SHA256" apksigner.txt; then
+            echo "::error::El APK no está firmado con la clave esperada."
+            exit 1
+          fi
 
       - name: Borrar la clave del disco
         if: always()
