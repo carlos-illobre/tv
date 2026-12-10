@@ -12,7 +12,7 @@
  * que el TV entrega después de emparejar.
  */
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const DEFAULT_IP = '192.168.0.15';
 
 const APP_IDS = {
@@ -340,6 +340,12 @@ function toast(text) {
 
 function buzz() { if (navigator.vibrate) navigator.vibrate(12); }
 
+/** Para meter texto que no escribimos nosotros (lo que manda el TV, la IP guardada) dentro de HTML. */
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+/** html: solo texto fijo de esta app; todo dato externo pasa antes por escapeHtml. */
 function showBanner(html) {
   if (!html) { banner.hidden = true; banner.innerHTML = ''; return; }
   banner.innerHTML = html;
@@ -347,9 +353,10 @@ function showBanner(html) {
 }
 
 function certHelp() {
-  const url = `https://${tv.ip}:3001`;
+  const ip = escapeHtml(tv.ip);
+  const url = `https://${ip}:3001`;
   return `
-    <b>No pude conectarme al TV (${tv.ip}).</b>
+    <b>No pude conectarme al TV (${ip}).</b>
     <ol>
       <li>Verificá que el TV esté prendido y en la misma WiFi.</li>
       <li>Si es la primera vez en este celular, autorizá el certificado del TV:
@@ -374,11 +381,11 @@ tv.addEventListener('state', (ev) => {
     retryDelay = 2000;
     afterReady();
   } else if (state === 'off') {
-    if (error) showBanner(error);
+    if (error) showBanner(escapeHtml(error));
     else if (!NATIVE) showBanner('<b>Esta pantalla funciona dentro de la app Android.</b> El TV no acepta conexiones directas desde el navegador.');
     else if (SECURE && !store.get('certOk:' + tv.ip)) showBanner(certHelp());
     else if (Date.now() < wakingUntil) showBanner('<b>Encendiendo el TV…</b>');
-    else showBanner(`<b>El TV está apagado o sin conexión (${tv.ip}).</b> Tocá el botón de encendido para prenderlo.`);
+    else showBanner(`<b>El TV está apagado o sin conexión (${escapeHtml(tv.ip)}).</b> Tocá el botón de encendido para prenderlo.`);
     scheduleRetry();
   }
 });

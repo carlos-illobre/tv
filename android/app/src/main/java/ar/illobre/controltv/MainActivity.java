@@ -5,8 +5,10 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import org.json.JSONObject;
 
@@ -39,6 +41,8 @@ import okhttp3.WebSocketListener;
  */
 public class MainActivity extends Activity {
 
+    private static final String APP_URL_PREFIX = "file:///android_asset/";
+
     private WebView web;
     private final Map<String, WebSocket> sockets = new ConcurrentHashMap<>();
     private final OkHttpClient http = new OkHttpClient.Builder()
@@ -55,11 +59,21 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);   // localStorage: IP del TV y clave de emparejamiento
-        s.setAllowFileAccess(true);
+        // Solo hace falta file:///android_asset/, que funciona aunque esto esté apagado.
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        // El puente AndroidWS solo debe estar al alcance de la página propia de la app:
+        // cualquier intento de navegar a otra dirección se bloquea.
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return !request.getUrl().toString().startsWith(APP_URL_PREFIX);
+            }
+        });
         web.addJavascriptInterface(new Bridge(), "AndroidWS");
         setContentView(web);
         if (savedInstanceState == null) {
-            web.loadUrl("file:///android_asset/index.html");
+            web.loadUrl(APP_URL_PREFIX + "index.html");
         } else {
             web.restoreState(savedInstanceState);
         }
