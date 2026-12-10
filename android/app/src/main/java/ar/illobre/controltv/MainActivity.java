@@ -52,13 +52,18 @@ public class MainActivity extends Activity {
     private WebView web;
     private SharedPreferences pins;   // huella del certificado de cada TV (ver TvTls)
     private final Map<String, WebSocket> sockets = new ConcurrentHashMap<>();
-    private final OkHttpClient http = TvTls.client();
+    private OkHttpClient http;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         pins = getSharedPreferences("tv_cert_pins", MODE_PRIVATE);
+        http = TvTls.client(new TvTls.PinStore() {
+            @Override public String get(String host) { return pins.getString(host, null); }
+            // commit(): queda guardado antes de seguir con la conexión.
+            @Override public void put(String host, String fp) { pins.edit().putString(host, fp).commit(); }
+        });
         web = new WebView(this);
         web.setBackgroundColor(0xFF111318);
         WebSettings s = web.getSettings();
@@ -128,7 +133,6 @@ public class MainActivity extends Activity {
                 emit(id, "close", "Dirección no permitida", 1008);
                 return;
             }
-            String host = parsed.host();
             Request req = new Request.Builder().url(url).build();
             WebSocket ws = http.newWebSocket(req, new WebSocketListener() {
                 private boolean closed = false;
@@ -141,12 +145,7 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onOpen(WebSocket socket, Response response) {
-                    if (!TvTls.checkPin(pins, host, response.handshake())) {
-                        // Otro certificado: no avisar "open", así la página nunca manda la clave.
-                        finish(1008, TvTls.MISMATCH);
-                        socket.cancel();
-                        return;
-                    }
+                    // El certificado ya se comparó durante la negociación TLS (TvTls).
                     emit(id, "open", null, 0);
                 }
 
@@ -164,7 +163,8 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onFailure(WebSocket socket, Throwable t, Response response) {
-                    finish(1006, String.valueOf(t.getMessage()));
+                    if (TvTls.isMismatch(t)) finish(1008, TvTls.MISMATCH);
+                    else finish(1006, String.valueOf(t.getMessage()));
                 }
             });
             sockets.put(id, ws);
