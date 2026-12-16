@@ -12,7 +12,7 @@
  * que el TV entrega después de emparejar.
  */
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const DEFAULT_IP = '192.168.0.15';
 
 const APP_IDS = {
@@ -35,14 +35,20 @@ const REGISTRATION_PAYLOAD = {
   manifest: {
     appVersion: '1.1',
     manifestVersion: 1,
+    // Solo lo que la app usa. Si alguien robara la clave de emparejamiento, no podría
+    // leer la configuración, ver las apps instaladas, mostrar avisos en el TV, etc.
     permissions: [
-      'LAUNCH', 'LAUNCH_WEBAPP', 'APP_TO_APP', 'CLOSE', 'TEST_OPEN', 'TEST_PROTECTED',
-      'CONTROL_AUDIO', 'CONTROL_DISPLAY', 'CONTROL_INPUT_JOYSTICK', 'CONTROL_INPUT_MEDIA_RECORDING',
-      'CONTROL_INPUT_MEDIA_PLAYBACK', 'CONTROL_INPUT_TV', 'CONTROL_POWER', 'CONTROL_TV_SCREEN',
-      'READ_APP_STATUS', 'READ_CURRENT_CHANNEL', 'READ_INPUT_DEVICE_LIST', 'READ_NETWORK_STATE',
-      'READ_RUNNING_APPS', 'READ_TV_CHANNEL_LIST', 'WRITE_NOTIFICATION_TOAST', 'READ_POWER_STATE',
-      'READ_COUNTRY_INFO', 'CONTROL_INPUT_TEXT', 'CONTROL_MOUSE_AND_KEYBOARD', 'READ_INSTALLED_APPS',
-      'READ_SETTINGS',
+      'LAUNCH',                         // abrir YouTube, Netflix, TV
+      'CONTROL_AUDIO',                  // volumen y silencio
+      'CONTROL_INPUT_TV',               // cambiar de canal
+      'READ_TV_CHANNEL_LIST',           // lista de canales
+      'READ_CURRENT_CHANNEL',           // canal actual
+      'READ_RUNNING_APPS',              // qué app está abierta
+      'CONTROL_POWER',                  // apagar
+      'READ_POWER_STATE',               // saber si está prendido
+      'READ_NETWORK_STATE',             // MAC, para poder prenderlo
+      'CONTROL_INPUT_TEXT',             // escribir texto
+      'CONTROL_MOUSE_AND_KEYBOARD',     // flechas, OK, Atrás, Inicio, Play/Pausa
     ],
     signatures: [{ signature: SIGNATURE, signatureVersion: 1 }],
     signed: {
@@ -123,6 +129,10 @@ window.__nativeWs = {
   _emit(id, type, data, code) {
     if (type === 'wake') {   // resultado del Wake-on-LAN (ver MainActivity.wake)
       if (data !== 'ok') toast('No pude mandar la señal de encendido: ' + data);
+      return;
+    }
+    if (type === 'discover') {   // TVs encontrados en la red (ver MainActivity.discover)
+      try { onDiscovered(JSON.parse(data)); } catch { /* respuesta inválida: se ignora */ }
       return;
     }
     const sock = NativeSocket.all.get(id);
@@ -403,8 +413,47 @@ tv.addEventListener('state', (ev) => {
     else if (Date.now() < wakingUntil) showBanner('<b>Encendiendo el TV…</b>');
     else showBanner(`<b>El TV está apagado o sin conexión (${escapeHtml(tv.ip)}).</b> Tocá el botón de encendido para prenderlo.`);
     scheduleRetry();
+    maybeDiscover();
   }
 });
+
+/* ---------- el TV cambió de IP ---------- */
+// Después de un corte de luz o de internet el router puede darle otra IP al TV. Si no
+// contesta en la guardada, se lo busca en la red (ver TvDiscovery.java) y, si es el mismo
+// televisor (mismo certificado), se pasa todo a la IP nueva sin pedir nada.
+const DISCOVERY_EVERY_MS = 30000;   // como mucho una búsqueda cada 30 s, y solo con la app abierta
+let lastDiscovery = 0;
+
+function maybeDiscover() {
+  if (!NATIVE || !window.AndroidWS.discover || paused) return;
+  if (Date.now() - lastDiscovery < DISCOVERY_EVERY_MS) return;
+  lastDiscovery = Date.now();
+  window.AndroidWS.discover(tv.ip);
+}
+
+function moveTvTo(newIp) {
+  const oldIp = tv.ip;
+  for (const prefix of ['clientKey:', 'macs:', 'channels:']) {
+    const value = store.get(prefix + oldIp);
+    if (value !== null) { store.set(prefix + newIp, value); store.del(prefix + oldIp); }
+  }
+  store.set('tvIp', newIp);
+  return oldIp;
+}
+
+function onDiscovered(tvs) {
+  if (tv.state === 'ready' || paused || !Array.isArray(tvs)) return;
+  const same = tvs.find((t) => t.same && t.ip !== tv.ip);
+  // Nunca emparejado en esta IP y hay un solo TV: es ese (el TV igual pide aceptar el cartel).
+  const firstTime = !store.get(tv.keyName()) && tvs.length === 1 && tvs[0].ip !== tv.ip ? tvs[0] : null;
+  const target = same || firstTime;
+  if (!target) return;
+  const oldIp = moveTvTo(target.ip);
+  toast(same ? `El TV cambió de dirección (${oldIp} → ${target.ip}). Ya lo encontré.` : `Encontré el TV en ${target.ip}`);
+  retryDelay = 2000;
+  clearTimeout(retryTimer);
+  tv.connect();
+}
 
 function scheduleRetry() {
   clearTimeout(retryTimer);
@@ -489,6 +538,7 @@ function resumeApp() {
   if (!paused) return;
   paused = false;
   retryDelay = 2000;
+  lastDiscovery = 0;   // al volver, si el TV no está en la IP guardada, buscarlo enseguida
   clearTimeout(retryTimer);
   tv.connect();
 }

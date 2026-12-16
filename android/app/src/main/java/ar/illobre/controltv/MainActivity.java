@@ -11,6 +11,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.net.DatagramPacket;
@@ -20,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -37,11 +39,11 @@ import okhttp3.WebSocketListener;
  *
  * Contrato con app.js (clase NativeSocket):
  *   JS -> Java: AndroidWS.open(id, url), AndroidWS.send(id, texto), AndroidWS.close(id),
- *               AndroidWS.forgetPin(ip), AndroidWS.wake(macs, ip)
+ *               AndroidWS.forgetPin(ip), AndroidWS.wake(macs, ip), AndroidWS.discover(ip)
  *   Java -> JS: window.__nativeWs._emit(id, tipo, datos, código)
  *               tipo = "open" | "message" | "close" ("close" se emite una sola vez;
  *               datos = "CERT_MISMATCH" si el certificado del TV no es el guardado)
- *               | "wake" (resultado de wake)
+ *               | "wake" (resultado de wake) | "discover" (TVs encontrados en la red)
  *
  * Solo se permiten wss:// a direcciones de la red local (ver TvTls).
  */
@@ -53,6 +55,7 @@ public class MainActivity extends Activity {
     private SharedPreferences pins;   // huella del certificado de cada TV (ver TvTls)
     private final Map<String, WebSocket> sockets = new ConcurrentHashMap<>();
     private OkHttpClient http;
+    private final AtomicBoolean discovering = new AtomicBoolean(false);
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -208,6 +211,35 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void forgetPin(String host) {
             pins.edit().remove(host).apply();
+        }
+
+        /**
+         * Busca TVs LG en la red (ver TvDiscovery). Responde con
+         * _emit("disc", "discover", JSON, 0), donde JSON = [{"ip": "...", "same": true|false}].
+         * "same" = el certificado es el mismo que el del TV guardado en knownIp; en ese caso la
+         * huella se copia a la IP nueva, para que la conexión ahí quede protegida igual.
+         */
+        @JavascriptInterface
+        public void discover(String knownIp) {
+            if (!discovering.compareAndSet(false, true)) return;   // ya hay una búsqueda en curso
+            new Thread(() -> {
+                JSONArray result = new JSONArray();
+                try {
+                    String knownPin = knownIp == null ? null : pins.getString(knownIp, null);
+                    for (String ip : TvDiscovery.findTvs(2500)) {
+                        String fp = TvDiscovery.fingerprintOf(ip, 3000);
+                        if (fp == null) continue;
+                        boolean same = fp.equals(knownPin);
+                        if (same && !ip.equals(knownIp)) pins.edit().putString(ip, fp).commit();
+                        result.put(new JSONObject().put("ip", ip).put("same", same));
+                    }
+                } catch (Exception e) {
+                    // Se devuelve lo encontrado hasta acá.
+                } finally {
+                    discovering.set(false);
+                }
+                emit("disc", "discover", result.toString(), 0);
+            }).start();
         }
 
         /**

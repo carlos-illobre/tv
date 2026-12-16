@@ -1,0 +1,17 @@
+# Avisa con un pull request cuando sale una versión nueva (o un arreglo de seguridad)
+# de lo que usa la app (OkHttp, el plugin de Android) o de las acciones del workflow.
+# Las acciones están fijadas a un commit exacto: Dependabot actualiza el commit y el
+# comentario con la versión.
+version: 2
+updates:
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

@@ -16,8 +16,9 @@ Control remoto para el televisor **LG webOS** de casa, desde el celular Android,
 2. Abrí el archivo descargado. Android va a pedir permiso para *instalar apps de origen desconocido* para el navegador: permitilo e instalá.
 3. Abrí **Control TV**. La primera vez aparece un cartel en el televisor: aceptalo con el control remoto.
 
-La IP del TV viene configurada como `192.168.0.15`; se cambia desde el engranaje.
-Conviene reservar esa IP para el TV en el router para que no cambie.
+La app encuentra sola al TV en la red. Si el router le cambia la IP (por ejemplo después de un
+corte de luz o de internet), lo vuelve a buscar y, si es el mismo televisor (mismo certificado),
+sigue conectándose sin pedir nada. La IP también se puede cargar a mano desde el engranaje.
 
 Desde la versión 1.2.0 la app está firmada con una clave fija: las versiones nuevas se instalan
 encima de la anterior y se conserva el emparejamiento. Si tenías una versión anterior (1.1.x o
@@ -36,6 +37,10 @@ android/   App Android: muestra /web en un WebView y le presta WebSockets nativo
   autofirmado por LG, así que la app confía en él la primera vez y guarda su huella; si después
   aparece otro certificado en esa IP, se niega a conectar (ver `TvTls.java`). Si reseteás o
   cambiás el TV, usá *Configuración → Olvidar emparejamiento*.
+- **Permisos mínimos:** al emparejarse, la app pide al TV solo lo que usa (abrir apps, volumen,
+  canales, botones, texto, apagar). No puede, por ejemplo, mostrar avisos en pantalla ni cerrar apps.
+- **Si el TV cambia de IP**, la app se pasa a la nueva solo si presenta el mismo certificado
+  (ver `TvDiscovery.java`); otro aparato que diga ser un TV no recibe la clave de emparejamiento.
 - La app solo abre conexiones a direcciones de la red local, no tiene acceso a archivos y sus datos
   (clave de emparejamiento) no se copian al backup de Google.
 - Lo que no depende de la app: cualquiera conectado a tu WiFi puede pedirle al TV emparejarse
